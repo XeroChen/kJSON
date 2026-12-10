@@ -7,6 +7,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 # Options
 option(BUILD_SHARED_LIBS "Build shared libraries" OFF)
 option(ENABLE_FUZZING "Enable fuzzing build" OFF)
+option(ENABLE_BENCHMARKS "Build the SAX benchmark against YAJL 2" OFF)
 
 if(ENABLE_FUZZING)
     add_executable(kjson_fuzz test/fuzz_harness.c)
@@ -40,27 +41,42 @@ if(NOT RAGEL_EXECUTABLE)
     message(FATAL_ERROR "Ragel not found")
 endif()
 
-# Define a macro to process .rl files
-macro(ragel_generate_c RL_FILE C_FILE)
-    add_custom_command(
-        OUTPUT ${C_FILE}
-        COMMAND ${RAGEL_EXECUTABLE} -T1 -o ${C_FILE} ${RL_FILE}
-        DEPENDS ${RL_FILE}
-        COMMENT "Generating ${C_FILE} from ${RL_FILE}"
-    )
-endmacro()
-
-# Source files
-set(RL_SOURCE src/kjson.rl)
-set(C_GENERATED src/kjson.c)
-
-# Generate C file from Ragel file
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${RL_SOURCE}")
-    ragel_generate_c(${CMAKE_CURRENT_SOURCE_DIR}/${RL_SOURCE} ${CMAKE_CURRENT_SOURCE_DIR}/${C_GENERATED})
+# Keep backend comparisons in their own build trees.
+set(KJSON_RAGEL_BACKEND "G2" CACHE STRING "Ragel code generator")
+set_property(CACHE KJSON_RAGEL_BACKEND PROPERTY STRINGS G2 T1)
+if(NOT KJSON_RAGEL_BACKEND MATCHES "^(G2|T1)$")
+    message(FATAL_ERROR "KJSON_RAGEL_BACKEND must be G2 or T1")
+endif()
+set(C_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/kjson-${KJSON_RAGEL_BACKEND}.c")
+add_custom_command(
+    OUTPUT ${C_GENERATED}
+    COMMAND ${RAGEL_EXECUTABLE} -${KJSON_RAGEL_BACKEND} -o ${C_GENERATED} src/kjson.rl
+    DEPENDS src/kjson.rl
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    VERBATIM
+)
+add_library(kjson ${C_GENERATED})
+target_include_directories(kjson PRIVATE src)
+set(KJSON_STRING_SCAN "auto" CACHE STRING "Bounded quoted-string scanner")
+set_property(CACHE KJSON_STRING_SCAN PROPERTY STRINGS auto portable scalar)
+if(KJSON_STRING_SCAN STREQUAL "portable")
+    target_compile_definitions(kjson PRIVATE KJSON_SCAN_MODE=1)
+elseif(KJSON_STRING_SCAN STREQUAL "scalar")
+    target_compile_definitions(kjson PRIVATE KJSON_SCAN_MODE=0)
+elseif(NOT KJSON_STRING_SCAN STREQUAL "auto")
+    message(FATAL_ERROR "KJSON_STRING_SCAN must be auto, portable or scalar")
 endif()
 
-# Add library
-add_library(kjson ${C_GENERATED})
+if(ENABLE_BENCHMARKS)
+    find_path(YAJL_INCLUDE_DIR yajl/yajl_parse.h)
+    find_library(YAJL_LIBRARY NAMES yajl)
+    if(NOT YAJL_INCLUDE_DIR OR NOT YAJL_LIBRARY)
+        message(FATAL_ERROR "The benchmark requires YAJL 2 development headers and library")
+    endif()
+    add_executable(kjson_bench_yajl bench/bench_yajl.c)
+    target_include_directories(kjson_bench_yajl PRIVATE ${YAJL_INCLUDE_DIR})
+    target_link_libraries(kjson_bench_yajl PRIVATE kjson ${YAJL_LIBRARY})
+endif()
 
 # Add CLI tool
 add_executable(kjson_cli src/cli.c)
@@ -80,33 +96,35 @@ install(TARGETS kjson kjson_cli
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
 
-install(FILES include/kjson.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES include/kjson.h include/kjson_stream.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
 # Testing
-enable_testing()
+include(CTest)
+if(BUILD_TESTING)
+    find_package(cmocka REQUIRED)
 
-find_package(cmocka REQUIRED)
+    if(NOT CMOCKA_LIBRARIES)
+        set(CMOCKA_LIBRARIES cmocka)
+    endif()
+    foreach(test_name IN ITEMS test_basic test_standard test_json5 test_comprehensive
+                               test_optimizations test_max_depth)
+        add_executable(${test_name} test/${test_name}.c)
+        if(NOT test_name STREQUAL "test_basic")
+            target_sources(${test_name} PRIVATE test/test_utils.c)
+        endif()
+        target_link_libraries(${test_name} PRIVATE kjson ${CMOCKA_LIBRARIES})
+        if(CMOCKA_INCLUDE_DIR)
+            target_include_directories(${test_name} PRIVATE ${CMOCKA_INCLUDE_DIR})
+        endif()
+        add_test(NAME ${test_name} COMMAND ${test_name})
+    endforeach()
 
-add_executable(test_basic test/test_basic.c)
-target_link_libraries(test_basic kjson cmocka)
-add_test(NAME test_basic COMMAND test_basic)
-
-add_executable(test_standard test/test_standard.c test/test_utils.c)
-target_link_libraries(test_standard kjson cmocka)
-add_test(NAME test_standard COMMAND test_standard)
-
-add_executable(test_json5 test/test_json5.c test/test_utils.c)
-target_link_libraries(test_json5 kjson cmocka)
-add_test(NAME test_json5 COMMAND test_json5)
-
-add_executable(test_comprehensive test/test_comprehensive.c test/test_utils.c)
-target_link_libraries(test_comprehensive kjson cmocka)
-add_test(NAME test_comprehensive COMMAND test_comprehensive)
-
-add_executable(test_optimizations test/test_optimizations.c test/test_utils.c)
-target_link_libraries(test_optimizations kjson cmocka)
-add_test(NAME test_optimizations COMMAND test_optimizations)
-
-add_executable(test_max_depth test/test_max_depth.c test/test_utils.c)
-target_link_libraries(test_max_depth kjson cmocka)
-add_test(NAME test_max_depth COMMAND test_max_depth)
+    add_executable(test_stream test/test_stream.c)
+    target_link_libraries(test_stream kjson)
+    add_test(NAME test_stream COMMAND test_stream)
+    find_package(Threads)
+    if(CMAKE_USE_PTHREADS_INIT)
+        target_compile_definitions(test_stream PRIVATE KJSON_TEST_PTHREAD)
+        target_link_libraries(test_stream Threads::Threads)
+    endif()
+endif()

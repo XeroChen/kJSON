@@ -1,0 +1,11 @@
+workload,schedule,bytes,feeds,allocations,peak_parser_bytes,copied_bytes
+small-record,16,54,4,2,288,9
+small-record,variable,54,4,2,288,8
+strings,64,263681,4121,5,736,262144
+strings,variable,263681,336,4,736,65536
+strings,64,1054721,16481,5,736,1048576
+strings,variable,1054721,1332,4,736,259584
+strings,64,4218881,65921,5,736,4194304
+strings,variable,4218881,5322,4,736,1037312
+root-number,64,8192,128,9,8416,8192
+unsubscribed-number,64,8192,128,1,224,0
