@@ -209,6 +209,16 @@ The following measurements are for kJSON `582763a` (Ragel `-T1`, GCC 15.2, `-O3`
 | Array of 512-byte unescaped strings | 102.2 | 1793.6 |
 | Array of short strings with escapes | 93.7 | 202.8 |
 
+## Running the tests
+
+```sh
+cmake -S . -B build -DBUILD_TESTING=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+The default suite includes 340 vendored JSONTestSuite fixtures. To run just those cases, add `-L JSONTestSuite` to the CTest command. [Fixture source and expectations](test/data/JSONTestSuite/README.md)
+
 ## Fuzz Testing
 
 kJSON supports fuzz testing with AFL++.
